@@ -6,6 +6,7 @@ travel dates.
 """
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
@@ -106,6 +107,19 @@ def _build_auth():
     - ``FLI_MCP_ALLOWED_GITHUB_LOGINS`` — comma-separated GitHub usernames
       permitted to access the server. The check fails closed: if this is empty
       or unset, no one is admitted.
+
+    Optional:
+
+    - ``FLI_MCP_TOKEN_CACHE_SECONDS``: how long a successful GitHub token
+      check is cached in memory (default 3600; 0 disables). Without a cache
+      every MCP request makes two live calls to api.github.com, and any one
+      failing returns 401 ``invalid_token``. GitHub OAuth apps issue no
+      refresh token, so the client cannot recover silently and the user has
+      to reconnect by hand. The cost is that a revoked token or a login
+      dropped from the allowlist keeps working until its cache entry expires.
+    - ``FLI_MCP_AUTH_DEBUG``: if truthy, log FastMCP's auth internals at
+      DEBUG, which records why a token was rejected (GitHub's status code and
+      error body, or the network error).
     """
     client_id = os.getenv("FLI_MCP_GITHUB_CLIENT_ID")
     client_secret = os.getenv("FLI_MCP_GITHUB_CLIENT_SECRET")
@@ -115,6 +129,12 @@ def _build_auth():
 
     from fastmcp.server.auth.auth import AccessToken
     from fastmcp.server.auth.providers.github import GitHubProvider
+
+    if os.getenv("FLI_MCP_AUTH_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}:
+        # Scoped to the auth subtree so tool calls stay at INFO.
+        logging.getLogger("fastmcp.server.auth").setLevel(logging.DEBUG)
+
+    cache_seconds = int(os.getenv("FLI_MCP_TOKEN_CACHE_SECONDS", "3600") or 0)
 
     allowed_logins = {
         login.strip().lower()
@@ -131,6 +151,11 @@ def _build_auth():
                 return None
             login = ((access.claims or {}).get("login") or "").lower()
             if login not in allowed_logins:
+                # INFO, not DEBUG: an allowlist refusal is otherwise
+                # indistinguishable from a GitHub failure in the logs.
+                logging.getLogger("fastmcp.server.auth").info(
+                    "GitHub login %r is not on the allowlist", login
+                )
                 return None
             return access
 
@@ -142,6 +167,7 @@ def _build_auth():
         client_id=client_id,
         client_secret=client_secret,
         base_url=base_url,
+        cache_ttl_seconds=cache_seconds if cache_seconds > 0 else None,
     )
 
 
